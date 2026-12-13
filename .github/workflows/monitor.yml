@@ -1,0 +1,40 @@
+
+name: Check Fumotoppara page
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Inspect reservation calendar
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          url = "https://reserve.fumotoppara.net/reserved/reserved-calendar-list"
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              page.goto(url, wait_until="domcontentloaded", timeout=60000)
+              page.wait_for_timeout(10000)
+
+              print("TITLE:", page.title())
+              print("URL:", page.url)
+              print("PAGE TEXT:")
+              print(page.locator("body").inner_text()[:15000])
+
+              browser.close()
+          PY
