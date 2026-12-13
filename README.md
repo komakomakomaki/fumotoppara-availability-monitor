@@ -1,0 +1,2 @@
+# fumotoppara-availability-monitor
+ふもとっぱらキャンプ場の予約空き状況を定期確認するプログラム
