@@ -1,5 +1,4 @@
 
-
 name: Check Fumotoppara page
 
 on:
@@ -39,6 +38,7 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import time
           from pathlib import Path
           from playwright.sync_api import sync_playwright
 
@@ -47,55 +47,100 @@ jobs:
 
           previous = state_file.read_text().strip() if state_file.exists() else ""
 
+          current = None
+
           with sync_playwright() as p:
               browser = p.chromium.launch()
-              page = browser.new_page()
-              page.goto(url, wait_until="domcontentloaded", timeout=60000)
-              page.wait_for_timeout(10000)
+              try:
+                  page = browser.new_page()
 
-              result = page.locator("table").evaluate_all("""tables => {
-                  for (const table of tables) {
-                      const headers = [...table.querySelectorAll('thead th.cell-date')];
-                      const index = headers.findIndex(el =>
-                          (el.innerText || '').trim().split(/\\s+/)[0] === '12/31'
-                      );
+                  for attempt in range(5):
+                      print(f"===== {attempt + 1}回目の確認 =====")
 
-                      if (index >= 0) {
-                          const rows = [...table.querySelectorAll('tbody tr')];
-                          return rows.map(row => {
-                              const cell = row.children[index];
-                              return cell ? {
-                                  className: cell.className,
-                                  text: (cell.innerText || '').trim()
-                              } : null;
-                          });
-                      }
-                  }
-                  return null;
-              }""")
+                      if attempt == 0:
+                          page.goto(
+                              url,
+                              wait_until="domcontentloaded",
+                              timeout=60000
+                          )
+                      else:
+                          print("ページを更新します")
+                          page.reload(
+                              wait_until="domcontentloaded",
+                              timeout=60000
+                          )
 
-              browser.close()
+                      # JavaScriptによる表示を待つ
+                      page.wait_for_timeout(10000)
 
-          if not result or len(result) < 2 or not result[1]:
-              raise RuntimeError("12月31日の2つ目の予約枠を取得できませんでした")
+                      result = page.locator("table").evaluate_all("""tables => {
+                          for (const table of tables) {
+                              const headerRow = table.querySelector('thead tr');
+                              if (!headerRow) continue;
 
-          target = result[1]
-          classes = target["className"].split()
+                              const headers = [...headerRow.children];
 
-          print("監視対象:", target)
+                              const index = headers.findIndex(el =>
+                                  el.classList.contains('cell-date') &&
+                                  (el.innerText || '').trim().split(/\\s+/)[0] === '12/31'
+                              );
 
-          if "full" in classes:
-              current = "×"
-          elif "many" in classes:
-              current = "〇"
-          elif "few" in classes or "few-remain" in classes:
-              current = "△"
-          elif "excluded" in classes:
-              current = "ー"
-          else:
-              raise RuntimeError("未知の予約状況です。誤通知防止のため停止します")
+                              if (index >= 0) {
+                                  const rows = [...table.querySelectorAll('tbody tr')];
 
-          print("現在の状況:", current)
+                                  return rows.map(row => {
+                                      const cell = row.children[index];
+
+                                      return cell ? {
+                                          className: cell.className,
+                                          text: (cell.innerText || '').trim()
+                                      } : null;
+                                  });
+                              }
+                          }
+                          return null;
+                      }""")
+
+                      if not result or len(result) < 2 or not result[1]:
+                          raise RuntimeError(
+                              "12月31日の2つ目の予約枠を取得できませんでした"
+                          )
+
+                      target = result[1]
+                      classes = target["className"].split()
+
+                      print("監視対象:", target)
+
+                      if "full" in classes:
+                          current = "×"
+                      elif "many" in classes:
+                          current = "〇"
+                      elif "few" in classes or "few-remain" in classes:
+                          current = "△"
+                      elif "excluded" in classes:
+                          current = "ー"
+                      else:
+                          raise RuntimeError(
+                              "未知の予約状況です。誤通知防止のため停止します"
+                          )
+
+                      print("現在の状況:", current)
+
+                      # 空きがあれば、すぐに確認を終了
+                      if current in ("△", "〇"):
+                          print("空きを確認しました。残りの確認を終了します")
+                          break
+
+                      # ×なら次の確認へ
+                      if attempt < 4:
+                          print("満席です。3秒待って次の確認へ進みます")
+                          time.sleep(3)
+
+              finally:
+                  browser.close()
+
+          print("===== 最終結果 =====")
+          print("今回の状況:", current)
           print("前回の状況:", previous or "初回")
 
           notify = current in ("△", "〇") and current != previous
