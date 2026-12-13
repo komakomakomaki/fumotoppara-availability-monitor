@@ -1,0 +1,15 @@
+name: Test ntfy notification
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send test notification
+        run: |
+          curl -H "Title: GitHubからのテスト通知" \
+               -H "Priority: high" \
+               -d "通知テスト成功！ntfyからiPhoneにメッセージが届いています。" \
+               "https://ntfy.sh/${{ secrets.NTFY_TOPIC }}"
