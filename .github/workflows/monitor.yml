@@ -48,6 +48,23 @@ jobs:
 
               print("\n===== DATE ELEMENTS =====")
 
+              print("\n===== DECEMBER 31 COLUMN =====")
+              result = page.locator("th.cell-date").filter(
+              has_text="12/31"
+              ).evaluate("""el => {
+              const table = el.closest('table');
+              const index = [...el.parentElement.children].indexOf(el);
+              return {
+              index: index,
+              header: el.outerHTML,
+              cells: [...table.querySelectorAll('tbody tr')].map(row => {
+              const cell = row.children[index];
+              return cell ? cell.outerHTML : 'NO CELL';
+              })
+              };
+              }""")
+              print(result)
+
               print("\n===== PAGE TEXT =====")
               print(page.locator("body").inner_text()[:15000])
 
