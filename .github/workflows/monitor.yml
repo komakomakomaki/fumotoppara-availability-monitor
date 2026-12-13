@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "*/5 * * * *"
-  
+
 jobs:
   inspect:
     runs-on: ubuntu-latest
@@ -30,12 +30,49 @@ jobs:
           with sync_playwright() as p:
               browser = p.chromium.launch()
               page = browser.new_page()
+
+              def log_response(response):
+                  if "reserve.fumotoppara.net" in response.url:
+                      if any(x in response.headers.get("content-type", "") for x in ["json", "javascript"]):
+                          print("RESOURCE:", response.url)
+                          print("TYPE:", response.headers.get("content-type"))
+
+              page.on("response", log_response)
+
               page.goto(url, wait_until="domcontentloaded", timeout=60000)
               page.wait_for_timeout(10000)
 
+              print("\n===== PAGE INFO =====")
               print("TITLE:", page.title())
               print("URL:", page.url)
-              print("PAGE TEXT:")
+
+              print("\n===== DATE ELEMENTS =====")
+              result = page.locator("body").evaluate("""body => {
+                  const all = [...body.querySelectorAll('*')];
+                  const found = all.filter(el => {
+                      const t = (el.innerText || '').trim();
+                      return (t.includes('12/31') || t.includes('1/1'))
+                          && t.length < 500
+                          && ![...el.children].some(c =>
+                              (c.innerText || '').includes('12/31') ||
+                              (c.innerText || '').includes('1/1')
+                          );
+                  });
+                  return found.slice(0, 20).map(el => {
+                      let node = el;
+                      let html = '';
+                      for (let i = 0; i < 4 && node; i++, node = node.parentElement) {
+                          html += '\\n--- PARENT ' + i + ' ---\\n' +
+                              node.outerHTML.substring(0, 3000);
+                      }
+                      return html;
+                  });
+              }""")
+
+              for item in result:
+                  print(item)
+
+              print("\n===== PAGE TEXT =====")
               print(page.locator("body").inner_text()[:15000])
 
               browser.close()
