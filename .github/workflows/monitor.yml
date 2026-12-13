@@ -47,30 +47,6 @@ jobs:
               print("URL:", page.url)
 
               print("\n===== DATE ELEMENTS =====")
-              result = page.locator("body").evaluate("""body => {
-                  const all = [...body.querySelectorAll('*')];
-                  const found = all.filter(el => {
-                      const t = (el.innerText || '').trim();
-                      return (t.includes('12/31') || t.includes('1/1'))
-                          && t.length < 500
-                          && ![...el.children].some(c =>
-                              (c.innerText || '').includes('12/31') ||
-                              (c.innerText || '').includes('1/1')
-                          );
-                  });
-                  return found.slice(0, 20).map(el => {
-                      let node = el;
-                      let html = '';
-                      for (let i = 0; i < 4 && node; i++, node = node.parentElement) {
-                          html += '\\n--- PARENT ' + i + ' ---\\n' +
-                              node.outerHTML.substring(0, 3000);
-                      }
-                      return html;
-                  });
-              }""")
-
-              for item in result:
-                  print(item)
 
               print("\n===== PAGE TEXT =====")
               print(page.locator("body").inner_text()[:15000])
