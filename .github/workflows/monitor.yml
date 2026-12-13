@@ -3,7 +3,9 @@ name: Check Fumotoppara page
 
 on:
   workflow_dispatch:
-
+  schedule:
+    - cron: "*/5 * * * *"
+    
 jobs:
   inspect:
     runs-on: ubuntu-latest
