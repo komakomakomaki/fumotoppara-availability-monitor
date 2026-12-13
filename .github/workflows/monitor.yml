@@ -1,4 +1,5 @@
 
+
 name: Check Fumotoppara page
 
 on:
@@ -6,10 +7,21 @@ on:
   schedule:
     - cron: "*/5 * * * *"
 
+permissions:
+  contents: write
+
+concurrency:
+  group: fumotoppara-monitor
+  cancel-in-progress: false
+
 jobs:
   inspect:
     runs-on: ubuntu-latest
+
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -20,63 +32,107 @@ jobs:
           pip install playwright
           playwright install --with-deps chromium
 
-      - name: Inspect reservation calendar
+      - name: Check reservation status
+        id: check
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: |
           python - <<'PY'
+          import os
+          from pathlib import Path
           from playwright.sync_api import sync_playwright
 
           url = "https://reserve.fumotoppara.net/reserved/reserved-calendar-list"
+          state_file = Path("status_state.txt")
+
+          previous = state_file.read_text().strip() if state_file.exists() else ""
 
           with sync_playwright() as p:
               browser = p.chromium.launch()
               page = browser.new_page()
-
-              def log_response(response):
-                  if "reserve.fumotoppara.net" in response.url:
-                      if any(x in response.headers.get("content-type", "") for x in ["json", "javascript"]):
-                          print("RESOURCE:", response.url)
-                          print("TYPE:", response.headers.get("content-type"))
-
-              page.on("response", log_response)
-
               page.goto(url, wait_until="domcontentloaded", timeout=60000)
               page.wait_for_timeout(10000)
 
-              print("\n===== PAGE INFO =====")
-              print("TITLE:", page.title())
-              print("URL:", page.url)
+              result = page.locator("table").evaluate_all("""tables => {
+                  for (const table of tables) {
+                      const headers = [...table.querySelectorAll('thead th.cell-date')];
+                      const index = headers.findIndex(el =>
+                          (el.innerText || '').trim().split(/\\s+/)[0] === '12/31'
+                      );
 
-              print("\n===== DATE ELEMENTS =====")
-
-              print("\n===== DECEMBER 31 COLUMN =====")
-              result = page.locator("th.cell-date").filter(
-              has_text="12/31"
-              ).evaluate("""el => {
-              const table = el.closest('table');
-              const index = [...el.parentElement.children].indexOf(el);
-              return {
-              index: index,
-              header: el.outerHTML,
-              cells: [...table.querySelectorAll('tbody tr')].map(row => {
-              const cell = row.children[index];
-              return cell ? cell.outerHTML : 'NO CELL';
-              })
-              };
+                      if (index >= 0) {
+                          const rows = [...table.querySelectorAll('tbody tr')];
+                          return rows.map(row => {
+                              const cell = row.children[index];
+                              return cell ? {
+                                  className: cell.className,
+                                  text: (cell.innerText || '').trim()
+                              } : null;
+                          });
+                      }
+                  }
+                  return null;
               }""")
-              print(result)
-              print("\n===== STATUS CLASS SUMMARY =====")
-              summary = page.locator("td.cell-date").evaluate_all("""els => {
-              const result = {};
-              for (const el of els) {
-              const key = el.className + " | " +  (el.innerText || "").trim();
-              result[key] = (result[key] || 0) + 1;
-              }
-              return result;
-              }""")
-              print(summary)
-
-              print("\n===== PAGE TEXT =====")
-              print(page.locator("body").inner_text()[:15000])
 
               browser.close()
+
+          if not result or len(result) < 2 or not result[1]:
+              raise RuntimeError("12月31日の2つ目の予約枠を取得できませんでした")
+
+          target = result[1]
+          classes = target["className"].split()
+
+          print("監視対象:", target)
+
+          if "full" in classes:
+              current = "×"
+          elif "many" in classes:
+              current = "〇"
+          elif "few" in classes or "few-remain" in classes:
+              current = "△"
+          elif "excluded" in classes:
+              current = "ー"
+          else:
+              raise RuntimeError("未知の予約状況です。誤通知防止のため停止します")
+
+          print("現在の状況:", current)
+          print("前回の状況:", previous or "初回")
+
+          notify = current in ("△", "〇") and current != previous
+
+          state_file.write_text(current, encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"notify={'true' if notify else 'false'}\n")
+              f.write(f"status={current}\n")
           PY
+
+      - name: Send ntfy notification
+        if: steps.check.outputs.notify == 'true'
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          STATUS: ${{ steps.check.outputs.status }}
+        run: |
+          if [ -z "$NTFY_TOPIC" ]; then
+            echo "NTFY_TOPIC secret is missing"
+            exit 1
+          fi
+
+          curl --fail --silent --show-error \
+            -H "Title: ふもとっぱら空き情報" \
+            -H "Priority: high" \
+            -d "12月31日の予約枠（上から2つ目）が ${STATUS} になりました！公式サイトで確認してください。" \
+            "https://ntfy.sh/${NTFY_TOPIC}"
+
+      - name: Save status to repository
+        if: success()
+        run: |
+          git add status_state.txt
+          if git diff --cached --quiet; then
+            echo "状況に変更はありません"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update monitored reservation status"
+            git push
+          fi
