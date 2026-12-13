@@ -64,6 +64,16 @@ jobs:
               };
               }""")
               print(result)
+              print("\n===== STATUS CLASS SUMMARY =====")
+              summary = page.locator("td.cell-date").evaluate_all("""els => {
+              const result = {};
+              for (const el of els) {
+              const key = el.className + " | " +  (el.innerText || "").trim();
+              result[key] = (result[key] || 0) + 1;
+              }
+              return result;
+              }""")
+              print(summary)
 
               print("\n===== PAGE TEXT =====")
               print(page.locator("body").inner_text()[:15000])
