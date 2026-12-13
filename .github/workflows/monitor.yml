@@ -48,93 +48,122 @@ jobs:
           previous = state_file.read_text().strip() if state_file.exists() else ""
 
           current = None
+          max_attempts = 5
 
           with sync_playwright() as p:
               browser = p.chromium.launch()
+
               try:
                   page = browser.new_page()
 
-                  for attempt in range(5):
+                  for attempt in range(max_attempts):
                       print(f"===== {attempt + 1}回目の確認 =====")
 
-                      if attempt == 0:
-                          page.goto(
-                              url,
-                              wait_until="domcontentloaded",
-                              timeout=60000
-                          )
-                      else:
-                          print("ページを更新します")
-                          page.reload(
-                              wait_until="domcontentloaded",
-                              timeout=60000
-                          )
+                      try:
+                          # ページを開く、または更新する
+                          if attempt == 0:
+                              page.goto(
+                                  url,
+                                  wait_until="domcontentloaded",
+                                  timeout=45000
+                              )
+                          else:
+                              page.reload(
+                                  wait_until="domcontentloaded",
+                                  timeout=45000
+                              )
 
-                      # JavaScriptによる表示を待つ
-                      page.wait_for_timeout(10000)
+                          # 12月31日のカレンダーが表示されるまで待つ
+                          page.wait_for_function("""() => {
+                              return [...document.querySelectorAll('table')].some(table => {
+                                  const header = table.querySelector('thead tr');
+                                  if (!header) return false;
 
-                      result = page.locator("table").evaluate_all("""tables => {
-                          for (const table of tables) {
-                              const headerRow = table.querySelector('thead tr');
-                              if (!headerRow) continue;
+                                  return [...header.children].some(el =>
+                                      el.classList.contains('cell-date') &&
+                                      (el.innerText || '').trim().split(/\\s+/)[0] === '12/31'
+                                  );
+                              });
+                          }""", timeout=20000)
 
-                              const headers = [...headerRow.children];
+                          # 12月31日の列と予約枠を取得
+                          result = page.locator("table").evaluate_all("""tables => {
+                              for (const table of tables) {
+                                  const headerRow = table.querySelector('thead tr');
+                                  if (!headerRow) continue;
 
-                              const index = headers.findIndex(el =>
-                                  el.classList.contains('cell-date') &&
-                                  (el.innerText || '').trim().split(/\\s+/)[0] === '12/31'
-                              );
+                                  const headers = [...headerRow.children];
 
-                              if (index >= 0) {
-                                  const rows = [...table.querySelectorAll('tbody tr')];
+                                  const index = headers.findIndex(el =>
+                                      el.classList.contains('cell-date') &&
+                                      (el.innerText || '').trim().split(/\\s+/)[0] === '12/31'
+                                  );
 
-                                  return rows.map(row => {
-                                      const cell = row.children[index];
+                                  if (index >= 0) {
+                                      const rows = [...table.querySelectorAll('tbody tr')];
 
-                                      return cell ? {
-                                          className: cell.className,
-                                          text: (cell.innerText || '').trim()
-                                      } : null;
-                                  });
+                                      return rows.map(row => {
+                                          const cell = row.children[index];
+
+                                          return cell ? {
+                                              className: cell.className,
+                                              text: (cell.innerText || '').trim()
+                                          } : null;
+                                      });
+                                  }
                               }
-                          }
-                          return null;
-                      }""")
 
-                      if not result or len(result) < 2 or not result[1]:
-                          raise RuntimeError(
-                              "12月31日の2つ目の予約枠を取得できませんでした"
-                          )
+                              return null;
+                          }""")
 
-                      target = result[1]
-                      classes = target["className"].split()
+                          if not result or len(result) < 2 or not result[1]:
+                              raise RuntimeError(
+                                  "12月31日の2つ目の予約枠を取得できませんでした"
+                              )
 
-                      print("監視対象:", target)
+                          target = result[1]
+                          classes = target["className"].split()
 
-                      if "full" in classes:
-                          current = "×"
-                      elif "many" in classes:
-                          current = "〇"
-                      elif "few" in classes or "few-remain" in classes:
-                          current = "△"
-                      elif "excluded" in classes:
-                          current = "ー"
-                      else:
-                          raise RuntimeError(
-                              "未知の予約状況です。誤通知防止のため停止します"
-                          )
+                          print("監視対象:", target)
 
-                      print("現在の状況:", current)
+                          if "full" in classes:
+                              current = "×"
+                          elif "many" in classes:
+                              current = "〇"
+                          elif "few" in classes or "few-remain" in classes:
+                              current = "△"
+                          elif "excluded" in classes:
+                              current = "ー"
+                          else:
+                              raise RuntimeError(
+                                  "未知の予約状況です。誤通知防止のため停止します"
+                              )
 
-                      # 空きがあれば、すぐに確認を終了
-                      if current in ("△", "〇"):
-                          print("空きを確認しました。残りの確認を終了します")
-                          break
+                          print("現在の状況:", current)
 
-                      # ×なら次の確認へ
-                      if attempt < 4:
-                          print("満席です。3秒待って次の確認へ進みます")
-                          time.sleep(3)
+                          # 空きが見つかったら終了
+                          if current in ("△", "〇"):
+                              print("空きを確認しました。確認を終了します")
+                              break
+
+                          # 満席なら次の確認へ
+                          if attempt < max_attempts - 1:
+                              print("満席です。3秒待って再確認します")
+                              time.sleep(3)
+
+                      except Exception as e:
+                          print(f"今回の取得に失敗しました: {e}")
+                          current = None
+
+                          if attempt < max_attempts - 1:
+                              print("10秒待って再試行します")
+                              time.sleep(10)
+
+                  if current is None:
+                      raise RuntimeError(
+                          "5回試しましたが予約状況を取得できませんでした。"
+                          "前回の記録は変更していません。"
+                      )
 
               finally:
                   browser.close()
@@ -145,6 +174,7 @@ jobs:
 
           notify = current in ("△", "〇") and current != previous
 
+          # 正常に取得できた場合だけ記録を更新
           state_file.write_text(current, encoding="utf-8")
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
